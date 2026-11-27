@@ -152,7 +152,7 @@ th{color:var(--muted);font-weight:500}
 <input type="file" id="importFile" hidden>
 
 <script>
-const APP_VERSION='1.1.1';
+const APP_VERSION='1.3.0';
 const CATS={
   fuel:{label:'入油',c:'--c-fuel'}, tunnel:{label:'隧道',c:'--c-tunnel'}, parking:{label:'泊車',c:'--c-parking'},
   fine:{label:'罰款',c:'--c-fine'}, maint:{label:'維修保養',c:'--c-maint'}, license:{label:'牌費',c:'--c-license'},
@@ -195,7 +195,7 @@ const DB={
 };
 const LS={get(k,d=null){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 
-const S={all:[],records:[],tab:'add',type:'fuel',editing:null,tunSel:{},maintSel:new Set(),maintMode:'buy',useFrom:null,year:null,month:null,filter:'all',open:null,confirmDel:null,busy:false,photoUrls:{},device:LS.get('deviceName',''),lastBackup:LS.get('lastBackup',null)};
+const S={all:[],records:[],tab:'add',type:'fuel',editing:null,tunSel:{},maintSel:new Set(),maintMode:'buy',useFrom:null,year:null,month:null,filter:'all',open:null,confirmDel:null,busy:false,photoUrls:{},device:LS.get('deviceName',''),lastBackup:LS.get('lastBackup',null),syncUrl:LS.get('hkSyncUrl',''),lastSync:LS.get('hkLastSync',null),syncing:false};
 
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -250,7 +250,7 @@ function tunnelPicker(){
 function formHTML(){
   const t=S.type,e=S.editing||{};
   const v=(k,fb='')=>esc(e[k]??fb);
-  const date=(lbl='日期')=>`<div class="field"><label for="f-date">${lbl}</label><input type="date" id="f-date" value="${v('date',today())}"></div>`;
+  const date=(lbl='日期')=>`<div class="field"><label for="f-date">${lbl}</label><input type="date" id="f-date" value="${v('date',S.draftDate||today())}"></div>`;
   const amt=(lbl='金額 $',fb='')=>`<div class="field"><label for="f-amount">${lbl}</label><input class="big" inputmode="decimal" id="f-amount" value="${v('amount',fb)}" placeholder="0"></div>`;
   const lo=lastOdo();
   const odo=(lbl='行車里數 km')=>`<div class="field"><label for="f-odo">${lbl}</label><input inputmode="numeric" id="f-odo" value="${v('odo')}" placeholder="上次 ${lo||'—'}"></div>`;
@@ -303,7 +303,7 @@ function formHTML(){
     ${S.editing?`<div class="banner">修改中：${title} ${esc(e.date)}</div>`:''}
     <div class="cats" role="group" aria-label="種類">${ORDER.map(k=>`<button type="button" class="cat" style="--c:var(${CATS[k].c})" data-type="${k}" aria-pressed="${k===t}" ${S.editing&&k!==t?'disabled':''}><i></i>${CATS[k].label}</button>`).join('')}</div>
     ${body}
-    <div class="field"><label for="f-note">備註（可留空）</label><input id="f-note" value="${v('note')}"></div>
+    <div class="field"><label for="f-note">備註（可留空）</label><input id="f-note" value="${v('note',S.editing?'':(S.draftNote||''))}"></div>
     ${t!=='tunnel'||S.editing?`<div class="field"><label for="f-photo">收據相片${np?`（已有 ${np} 張）`:''}</label><input type="file" id="f-photo" accept="image/*" multiple></div>`:''}
     <p class="hint warn" id="formErr" hidden></p>
     <div class="actions">${S.editing?'<button class="btn ghost" id="cancelEdit" type="button">取消</button>':''}<button class="btn primary" id="saveBtn" type="button" ${S.busy?'disabled':''}>${S.editing?'更新':'儲存'}</button></div>
@@ -373,12 +373,12 @@ async function save(){
     if(newPhotos.length)await DB.putMany('photos',newPhotos);
     const now=new Date().toISOString(),by=S.device||undefined;
     const out=list.map((r,i)=>{
-      if(S.editing){const b=S.editing;return {...r,id:b.id,receipts:b.receipts||[],photos:[...(b.photos||[]),...newPhotos.map(p=>p.id)],by:b.by,editedBy:by,updatedAt:now}}
+      if(S.editing){const b=S.editing;const keep={};for(const k of ['source','dir','time','raw'])if(b[k]!=null)keep[k]=b[k];return {...r,...keep,id:b.id,receipts:b.receipts||[],photos:[...(b.photos||[]),...newPhotos.map(p=>p.id)],by:b.by,editedBy:by,updatedAt:now}}
       return {...r,id:newId(),receipts:[],photos:i===0?newPhotos.map(p=>p.id):[],by,updatedAt:now};
     });
     await DB.putMany('records',out);
     toast(S.editing?'已更新':(out.length>1?`已儲存 ${out.length} 筆`:'已儲存'));
-    S.editing=null;S.tunSel={};S.maintSel=new Set();S.useFrom=null;S.useItems='';
+    S.editing=null;S.tunSel={};S.maintSel=new Set();S.useFrom=null;S.useItems='';S.draftDate=null;S.draftNote=null;
     if(S.returnTab){S.tab=S.returnTab;S.returnTab=null}
   }catch(e){err.textContent='儲存失敗：'+(e&&e.message||e);err.hidden=false}
   finally{S.busy=false;await reload()}
@@ -388,7 +388,7 @@ async function save(){
 function subline(r){
   switch(r.type){
     case 'fuel':return `${r.odo} km · ${n2(r.litres,3)} L · $${n2(r.amount/r.litres)}/L${r.station&&r.station!=='加德士'?' · '+esc(r.station):''}`;
-    case 'tunnel':return esc(r.place||'')+(r.trip?` · ${esc(r.trip)}`:'');
+    case 'tunnel':return esc(r.place||'')+(r.trip?` · ${esc(r.trip)}`:'')+(r.dir?` · ${esc(r.dir)}`:'')+(r.time?` · ${esc(r.time)}`:'')+(r.source==='hketoll'?' · 易通行':'');
     case 'parking':case 'insurance':return esc(r.place||'');
     case 'fine':return esc(r.kind||'');
     case 'maint':{const u=r.installed===false?usesOf(r.id):[];return esc(r.items||'')+(r.installed===false?(u.length?` · 已用 ${u.length} 次`:' · 未記錄更換'):(r.odo?` · ${r.odo} km`:''))}
@@ -539,6 +539,11 @@ function settingsHTML(){
     <p class="hint">資料只存喺呢部電話。匯出嘅檔案可以存去雲端硬碟，或者傳畀另一部電話匯入。${d==null?'仲未匯出過。':`上次匯出：${d} 日前。`}</p>
     <label class="hint" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="withPhotos" checked style="width:auto"> 包括收據相片（檔案會大啲）</label>
     <button class="btn primary" id="exportBtn" type="button">匯出備份檔</button></section>
+  <section class="card"><h2>易通行自動同步</h2>
+    <p class="hint">設定好之後，每次打開 app 都會自動讀取易通行過隧道電郵，加入新紀錄。已經人手記咗嘅同日、同隧道、同金額紀錄會略過。只需要喺一部電話設定。</p>
+    <div class="field"><label for="s-sync">同步網址（由 Google Apps Script 部署得到）</label><input id="s-sync" value="${esc(S.syncUrl)}" placeholder="https://script.google.com/macros/s/…/exec?key=…" autocomplete="off"></div>
+    <div class="actions"><button class="btn ghost" id="saveSync" type="button">儲存網址</button><button class="btn primary" id="syncNow" type="button" ${S.syncUrl&&!S.syncing?'':'disabled'}>${S.syncing?'同步緊…':'立即同步'}</button></div>
+    <p class="hint" id="syncMsg">${S.lastSync?`上次同步：${esc(S.lastSync.when)} · ${esc(S.lastSync.msg)}`:(S.syncUrl?'未同步過':'未設定')}</p></section>
   <section class="card"><h2>匯入</h2>
     <p class="hint">揀一個備份檔。相同嘅紀錄會保留較新嗰個版本，唔會重複；喺另一部電話刪除咗嘅紀錄，呢度都會刪除。</p>
     <button class="btn ghost" id="importBtn" type="button">揀檔案匯入</button>
@@ -559,6 +564,53 @@ async function doExport(){
   if(!done){const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000)}
   S.lastBackup=now.toISOString();LS.set('lastBackup',S.lastBackup);toast('已匯出 '+name);render();
 }
+async function mergeData(data){
+    const have=Object.fromEntries((await DB.all('records')).map(r=>[r.id,r]));
+    let add=0,upd=0,del=0,skip=0;const put=[];
+    // 易通行紀錄：同日、同隧道、同金額嘅人手紀錄按數量對，已有就略過（來回兩次會照記兩筆）
+    const tkey=r=>r.date+'|'+r.place+'|'+Number(r.amount).toFixed(2);
+    const pool={};
+    for(const e of Object.values(have)){if(e.type==='tunnel'&&!e.deleted&&e.source!=='hketoll'){const k=tkey(e);pool[k]=(pool[k]||0)+1}}
+    for(const r of data.records||[]){
+      if(!r||!r.id||!r.type||!r.date)continue;
+      const e=have[r.id];
+      if(!e&&r.source==='hketoll'&&!r.deleted){const k=tkey(r);if(pool[k]>0){pool[k]--;skip++;continue}}
+      if(!e){put.push(r);r.deleted?0:add++}
+      else if((r.updatedAt||'')>(e.updatedAt||'')){put.push(r);if(r.deleted&&!e.deleted)del++;else upd++}
+    }
+    const havePhotos=new Set((await DB.all('photos')).map(p=>p.id));const pput=[];
+    for(const p of data.photos||[]){if(p&&p.id&&p.data&&!havePhotos.has(p.id))pput.push({id:p.id,blob:await dataToBlob(p.data)})}
+    if(pput.length)await DB.putMany('photos',pput);
+    if(put.length)await DB.putMany('records',put);
+    return {add,upd,del,skip,pput};
+}
+const SYNC_EVERY_MIN=10;
+async function syncHK(manual){
+  if(!S.syncUrl||S.syncing)return;
+  if(!manual&&S.lastSync&&S.lastSync.ok&&Date.now()-new Date(S.lastSync.at)<SYNC_EVERY_MIN*6e4)return;
+  if(!navigator.onLine&&!manual)return;
+  S.syncing=true;if(S.tab==='settings')render();
+  const when=new Date().toLocaleString('zh-HK',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  let res;
+  try{
+    const u=S.syncUrl+(S.syncUrl.includes('?')?'&':'?')+'days=60';
+    const r=await fetch(u,{redirect:'follow',cache:'no-store'});
+    const txt=(await r.text()).replace(/^\uFEFF/,'').trim();
+    let data;try{data=JSON.parse(txt)}catch(_){throw new Error('網址冇傳回正確資料，請檢查網址同部署設定')}
+    if(data.error)throw new Error(data.error);
+    if(data.app!=='moto-ledger'||!Array.isArray(data.records))throw new Error('網址傳回嘅唔係洗費簿資料');
+    const m=await mergeData(data);
+    if(m.add||m.upd)await reload();
+    const msg=m.add?`新增 ${m.add} 筆易通行紀錄`:'冇新紀錄';
+    res={ok:true,at:new Date().toISOString(),when,msg:msg+(m.skip?`（略過 ${m.skip} 筆已人手記錄）`:'')+(data.unparsed&&data.unparsed.length?`；有 ${data.unparsed.length} 封電郵讀唔到，格式可能改咗`:'')};
+    if(m.add||manual)toast('易通行同步：'+res.msg);
+  }catch(e){
+    res={ok:false,at:new Date().toISOString(),when,msg:'同步失敗：'+(e.message==='Failed to fetch'?'連唔到網址（檢查網絡或者部署權限）':(e.message||e))};
+    if(manual)toast(res.msg);
+  }
+  S.lastSync=res;LS.set('hkLastSync',res);S.syncing=false;
+  if(S.tab==='settings')render();
+}
 function readText(f){return f.text?f.text():new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>rej(new Error('讀唔到檔案'));r.readAsText(f)})}
 async function doImport(file){
   const m0=$('#importMsg');if(m0){m0.hidden=false;m0.classList.remove('warn');m0.textContent='匯入緊 '+(file.name||'')+' …'}
@@ -567,20 +619,9 @@ async function doImport(file){
     let txt=await readText(file);txt=txt.replace(/^\uFEFF/,'').trim();
     let data;try{data=JSON.parse(txt)}catch(_){throw new Error('檔案內容唔係有效嘅備份（'+(file.name||'未命名')+'，'+Math.round((file.size||0)/1024)+' KB）')}
     if(data.app!=='moto-ledger'||!Array.isArray(data.records))throw new Error('呢個唔係洗費簿嘅備份檔');
-    const have=Object.fromEntries((await DB.all('records')).map(r=>[r.id,r]));
-    let add=0,upd=0,del=0;const put=[];
-    for(const r of data.records){
-      if(!r||!r.id||!r.type||!r.date)continue;
-      const e=have[r.id];
-      if(!e){put.push(r);r.deleted?0:add++}
-      else if((r.updatedAt||'')>(e.updatedAt||'')){put.push(r);if(r.deleted&&!e.deleted)del++;else upd++}
-    }
-    const havePhotos=new Set((await DB.all('photos')).map(p=>p.id));const pput=[];
-    for(const p of data.photos||[]){if(p&&p.id&&p.data&&!havePhotos.has(p.id))pput.push({id:p.id,blob:await dataToBlob(p.data)})}
-    if(pput.length)await DB.putMany('photos',pput);
-    if(put.length)await DB.putMany('records',put);
+    const {add,upd,del,skip,pput}=await mergeData(data);
     await reload();
-    const m=`匯入完成：新增 ${add} 筆、更新 ${upd} 筆、刪除 ${del} 筆${pput.length?`、相片 ${pput.length} 張`:''}。`;
+    const m=`匯入完成：新增 ${add} 筆、更新 ${upd} 筆、刪除 ${del} 筆${skip?`、略過 ${skip} 筆已人手記錄嘅隧道費`:''}${pput.length?`、相片 ${pput.length} 張`:''}。`;
     toast(m);const mm=$('#importMsg');if(mm){mm.textContent=m;mm.hidden=false}
   }catch(e){const mm=$('#importMsg')||msg;if(mm){mm.textContent='匯入失敗：'+(e.message||e);mm.hidden=false;mm.classList.add('warn')}toast('匯入失敗：'+(e.message||e))}
 }
@@ -596,15 +637,16 @@ function render(){
   else v.innerHTML=settingsHTML();
   fillThumbs();
 }
-function keepTunnelAmts(){document.querySelectorAll('[data-tuna]').forEach(i=>{if(S.tunSel[i.dataset.tuna])S.tunSel[i.dataset.tuna].a=i.value});document.querySelectorAll('[data-tunb]').forEach(i=>{if(S.tunSel[i.dataset.tunb])S.tunSel[i.dataset.tunb].b=i.value})}
-function keepForm(){const it=$('#f-items');if(it)S.useItems=it.value;const d=$('#f-date');if(d&&!S.editing){}}
+function keepDraft(){if(S.editing)return;const d=$('#f-date');if(d)S.draftDate=d.value||null;const n=$('#f-note');if(n)S.draftNote=n.value}
+function keepTunnelAmts(){keepDraft();document.querySelectorAll('[data-tuna]').forEach(i=>{if(S.tunSel[i.dataset.tuna])S.tunSel[i.dataset.tuna].a=i.value});document.querySelectorAll('[data-tunb]').forEach(i=>{if(S.tunSel[i.dataset.tunb])S.tunSel[i.dataset.tunb].b=i.value})}
+function keepForm(){keepDraft();const it=$('#f-items');if(it)S.useItems=it.value;const d=$('#f-date');if(d&&!S.editing){}}
 document.addEventListener('click',async e=>{
   const img=e.target.closest('img[data-view]');if(img){$('#viewerImg').src=img.dataset.view;$('#viewer').hidden=false;return}
   if(e.target.closest('#viewer')){$('#viewer').hidden=true;return}
   const t=e.target.closest('button,rect[data-col]');if(!t)return;
   const d=t.dataset;
   if(d.tab){S.tab=d.tab;S.open=null;S.confirmDel=null;S.editing=null;render();window.scrollTo(0,0);return}
-  if(d.type&&!S.editing){S.type=d.type;S.tunSel={};S.maintSel=new Set();S.maintMode='buy';S.useFrom=null;S.useItems='';render();return}
+  if(d.type&&!S.editing){keepDraft();S.draftNote=null;S.type=d.type;S.tunSel={};S.maintSel=new Set();S.maintMode='buy';S.useFrom=null;S.useItems='';render();return}
   if(d.tun){keepTunnelAmts();if(d.tun in S.tunSel)delete S.tunSel[d.tun];else{const a=lastTunnelPrice(d.tun);S.tunSel[d.tun]={a,b:a,round:false}}render();return}
   if(d.round){keepTunnelAmts();const x=S.tunSel[d.round];if(x){x.round=!x.round;if(x.round&&(x.b===''||x.b==null))x.b=x.a}render();return}
   if(d.mode){keepForm();S.maintMode=d.mode;render();return}
@@ -617,6 +659,8 @@ document.addEventListener('click',async e=>{
   if(t.id==='saveDevice'){S.device=$('#s-device').value.trim();LS.set('deviceName',S.device);toast('已儲存名稱');return}
   if(t.id==='exportBtn'){doExport();return}
   if(t.id==='importBtn'){$('#importFile').click();return}
+  if(t.id==='saveSync'){const v=$('#s-sync').value.trim();if(v&&!/^https:\/\/script\.google(usercontent)?\.com\//.test(v)){toast('網址應該由 https://script.google.com/ 開始');return}S.syncUrl=v;LS.set('hkSyncUrl',v);S.lastSync=null;LS.set('hkLastSync',null);toast(v?'已儲存，開始同步':'已移除同步網址');render();if(v)syncHK(true);return}
+  if(t.id==='syncNow'){syncHK(true);return}
   if(d.open){S.open=S.open===d.open?null:d.open;S.confirmDel=null;render();return}
   if(d.edit){const r=S.records.find(x=>x.id===d.edit);if(r){S.returnTab=S.tab;S.editing={...r};S.type=r.type==='service'?'maint':r.type;S.maintMode=r.type==='service'?'use':'buy';S.maintSel=new Set();S.tab='add';render();window.scrollTo(0,0)}return}
   if(d.askdel){S.confirmDel=d.askdel;render();return}
@@ -637,6 +681,8 @@ $('#importFile').addEventListener('change',e=>{const f=e.target.files&&e.target.
   try{if(navigator.storage&&navigator.storage.persist)await navigator.storage.persist()}catch(e){}
   try{await reload()}catch(e){$('#view').innerHTML='<div class="banner">呢部電話嘅瀏覽器唔俾儲存資料（可能係私密瀏覽模式）。請用一般模式打開。</div>'}
   if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{})}
+  syncHK(false);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncHK(false)});
 })();
 </script>
 </body>
